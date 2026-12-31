@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -18,6 +19,14 @@ export function createApp({ secret, origin }) {
     directives: { upgradeInsecureRequests: null }
   } }));
   app.use(cors({ origin: origin || false }));
+  // Limit attempts before parsing input or performing expensive password checks.
+  app.use(['/api/auth/register', '/api/auth/login'], rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 20,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many attempts. Try again in 15 minutes.' }
+  }));
   app.use(express.json({ limit: '8kb' }));
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -31,6 +40,10 @@ export function createApp({ secret, origin }) {
         typeof password !== 'string' || !password.trim()) {
       return res.status(400).json({ error: 'Enter a valid email and password.' });
     }
+    // Count UTF-8 bytes on both paths so bcrypt never silently truncates input.
+    if (Buffer.byteLength(password, 'utf8') > 72) {
+      return res.status(400).json({ error: 'Use at most 72 UTF-8 bytes for your password.' });
+    }
     req.email = email.trim().toLowerCase();
     next();
   }
@@ -40,6 +53,9 @@ export function createApp({ secret, origin }) {
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) {
       return res.status(400).json({ error: 'Enter a name of up to 100 characters.' });
     }
+    if (Array.from(password.trim()).length < 15) {
+      return res.status(400).json({ error: 'Use at least 15 characters for your password.' });
+    }
     if (await User.exists({ email: req.email })) {
       return res.status(409).json({ error: 'Email already registered.' });
     }
@@ -48,9 +64,12 @@ export function createApp({ secret, origin }) {
     res.status(201).json(profile(user));
   });
 
+  // Do comparable bcrypt work even for an unknown email.
+  const dummyHash = bcrypt.hashSync('unregistered account', 12);
   app.post('/api/auth/login', credentials, async (req, res) => {
     const user = await User.findOne({ email: req.email }).select('+password');
-    if (!user || !await bcrypt.compare(req.body.password, user.password)) {
+    const matches = await bcrypt.compare(req.body.password, user?.password ?? dummyHash);
+    if (!user || !matches) {
       return res.status(400).json({ error: 'Incorrect email or password.' });
     }
     const token = jwt.sign({}, secret, {
@@ -87,3 +106,4 @@ export function createApp({ secret, origin }) {
   });
   return app;
 }
+

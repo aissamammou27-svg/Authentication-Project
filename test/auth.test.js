@@ -75,3 +75,18 @@ test('CORS grants only the configured browser origin', async () => {
     assert.equal(response.headers['access-control-allow-origin'], origin);
   }
 });
+
+test('rejects short passwords and oversized multibyte passwords', async () => {
+  await register({ ...user, password: 'short' }).expect(400);
+  const oversized = { ...user, password: 'é'.repeat(37) };
+  await register(oversized).expect(400);
+  await login(oversized).expect(400);
+});
+
+test('the shared attempt limit returns 429 after 20 requests', async () => {
+  const limited = request(createApp({ secret, origin }));
+  for (let n = 0; n < 20; n++) {
+    await limited.post('/api/auth/login').send({}).expect(400);
+  }
+  await limited.post('/api/auth/register').send(user).expect(429);
+});
